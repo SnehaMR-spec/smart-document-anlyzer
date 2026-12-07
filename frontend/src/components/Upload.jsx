@@ -57,7 +57,7 @@ export default function Upload({ onSuccess }) {
           <input
             ref={inputRef}
             type="file"
-            accept=".pdf,.docx,.png,.jpg,.jpeg,.tiff,.bmp"
+            accept=".pdf"
             style={{ display: "none" }}
             onChange={(e) => handleFile(e.target.files[0])}
           />
@@ -70,7 +70,7 @@ export default function Upload({ onSuccess }) {
             <div className="upload-state">
               <div className="upload-icon">📄</div>
               <p className="drop-title">{isDragging ? "Drop it!" : "Drag & drop or click to upload"}</p>
-              <p className="drop-hint">PDF · DOCX · PNG · JPG · TIFF</p>
+              <p className="drop-hint">PDF files up to 10 MB</p>
             </div>
           )}
         </div>

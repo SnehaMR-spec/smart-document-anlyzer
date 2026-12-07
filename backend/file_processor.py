@@ -1,6 +1,7 @@
 import os
 import io
 import base64
+import logging
 import httpx
 from pathlib import Path
 from dotenv import load_dotenv
@@ -8,13 +9,18 @@ from fastapi import HTTPException
 
 load_dotenv()
 
+logger = logging.getLogger("smart_doc")
+MAX_PDF_PAGES = int(os.getenv("MAX_PDF_PAGES", "100"))
+
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_KEY = lambda: os.getenv("GROQ_API_KEY")
 
-# Set Tesseract path for Windows
+# Tesseract: on Windows we point to the installed program. On Linux (Docker / EC2)
+# the apt package puts "tesseract" on PATH, so we must NOT override it.
 try:
     import pytesseract
-    pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+    if os.name == "nt":
+        pytesseract.pytesseract.tesseract_cmd = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 except Exception:
     pass
 
@@ -86,12 +92,14 @@ def process_document(file_path: str, file_bytes: bytes = None) -> dict:
             import pdfplumber
 
             parts = []
+            pages = []  # [(page_number, text)] so answers can cite page numbers
             with pdfplumber.open(io.BytesIO(raw)) as pdf:
-                for page in pdf.pages[:30]:  # limit to 30 pages for speed
+                for page_no, page in enumerate(pdf.pages[:MAX_PDF_PAGES], start=1):
                     # Try normal text extraction first
                     t = page.extract_text()
                     if t and t.strip():
                         parts.append(t)
+                        pages.append((page_no, t))
                     else:
                         # Page is scanned — try OCR
                         try:
@@ -100,20 +108,19 @@ def process_document(file_path: str, file_bytes: bytes = None) -> dict:
                             ocr_text = pytesseract.image_to_string(img)
                             if ocr_text.strip():
                                 parts.append(ocr_text)
-                        except Exception:
-                            pass  # skip scanned page silently if tesseract unavailable
+                                pages.append((page_no, ocr_text))
+                        except Exception as e:
+                            logger.warning("OCR failed on page %s: %s", page_no, e)
 
             text = "\n".join(parts)
 
             if not text.strip():
                 raise HTTPException(
                     422,
-                    "This PDF appears to be scanned and has no extractable text. "
-                    "Install Tesseract OCR from https://github.com/UB-Mannheim/tesseract/wiki "
-                    "to enable scanned PDF support."
+                    "This PDF has no extractable text and OCR could not read it either."
                 )
 
-            return {"text": text, "image_description": None}
+            return {"text": text, "image_description": None, "pages": pages}
 
         except HTTPException:
             raise

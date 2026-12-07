@@ -5,12 +5,14 @@ from sqlalchemy.orm import Session
 from concurrent.futures import ThreadPoolExecutor
 import asyncio
 import os
+import uuid
 
 from database import get_db, init_db, User, Document, ChatMessage
 from auth import hash_password, verify_password, create_token, get_current_user
 from file_processor import process_document
 from document_classifier import classify_document
-from summarizer import generate_summary, ask_question
+from summarizer import generate_summary, answer_from_sources, LLMError
+import rag
 
 import logging
 logging.getLogger("pdfminer").setLevel(logging.ERROR)
@@ -37,7 +39,6 @@ app.add_middleware(
 UPLOAD_FOLDER = "uploads"
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 
-active_sessions: dict = {}
 executor = ThreadPoolExecutor()
 
 
@@ -128,14 +129,31 @@ async def upload(
 
     text              = result["text"]
     image_description = result["image_description"]
+    pages             = result.get("pages") or [(1, text)]
 
     if not text.strip():
         raise HTTPException(422, "Could not extract text from this file.")
 
     doc_type = classify_document(text)
-    summary  = generate_summary(text, image_description)
+    doc_id   = str(uuid.uuid4())
+
+    # Build the search index (CPU work) and write the summary (network wait)
+    # in worker threads, so the server keeps answering other users meanwhile.
+    try:
+        n_chunks = await loop.run_in_executor(executor, rag.build_index, doc_id, pages)
+    except Exception:
+        logger.exception("indexing failed for %s", file.filename)
+        raise HTTPException(500, "Could not prepare this document for Q&A.")
+
+    try:
+        summary = await loop.run_in_executor(executor, generate_summary, text, image_description)
+    except LLMError:
+        logger.exception("summary failed for %s", file.filename)
+        rag.delete_index(doc_id)
+        raise HTTPException(502, "The AI service had a problem. Please try again.")
 
     doc = Document(
+        id         = doc_id,
         user_id    = current_user.id,
         filename   = file.filename,
         doc_type   = doc_type,
@@ -146,8 +164,8 @@ async def upload(
     db.commit()
     db.refresh(doc)
 
-    active_sessions[doc.id] = {"text": text, "image_description": image_description}
-    logger.info("upload ok user=%s doc=%s words=%d", current_user.id, doc.id, len(text.split()))
+    logger.info("upload ok user=%s doc=%s words=%d chunks=%d",
+                current_user.id, doc.id, len(text.split()), n_chunks)
 
     return {
         "session_id":        doc.id,
@@ -156,6 +174,7 @@ async def upload(
         "word_count":        len(text.split()),
         "summary":           summary,
         "image_description": image_description,
+        "chunk_count":       n_chunks,
     }
 
 
@@ -187,17 +206,27 @@ def chat(
     if not doc:
         raise HTTPException(404, "Document not found.")
 
-    session = active_sessions.get(req.session_id)
-    if not session:
-        raise HTTPException(400, "Session expired. Please re-upload the document.")
-
-    answer = ask_question(session["text"], req.question, session.get("image_description"))
+    # RAG: find the best chunks, then let the model answer from those only.
+    sources = rag.search(doc.id, req.question)
+    if sources is None:
+        raise HTTPException(400, "This document has no search index yet. Please upload it again.")
+    try:
+        answer = answer_from_sources(req.question, sources)
+    except LLMError:
+        logger.exception("answer failed for doc=%s", doc.id)
+        raise HTTPException(502, "The AI service had a problem. Please try again.")
 
     db.add(ChatMessage(document_id=doc.id, role="user",      content=req.question))
     db.add(ChatMessage(document_id=doc.id, role="assistant", content=answer))
     db.commit()
 
-    return {"answer": answer}
+    return {
+        "answer": answer,
+        "sources": [
+            {"id": i, "page": s["page"], "score": s["score"], "snippet": s["text"][:300]}
+            for i, s in enumerate(sources, start=1)
+        ],
+    }
 
 
 # ── History Routes ─────────────────────────────────────────────────────────
@@ -264,13 +293,14 @@ def delete_document(
         raise HTTPException(404, "Document not found.")
     db.delete(doc)
     db.commit()
-    active_sessions.pop(doc_id, None)
+    rag.delete_index(doc_id)
     return {"message": "Deleted"}
 
 
 @app.delete("/session/{session_id}")
 def clear_session(session_id: str):
-    active_sessions.pop(session_id, None)
+    # Kept so the frontend's reset call keeps working. There is nothing to clear
+    # any more: documents live in the database and the search index on disk.
     return {"message": "Session cleared"}
 
 

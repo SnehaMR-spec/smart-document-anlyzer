@@ -1,7 +1,7 @@
 import "./Landing.css";
 
 const features = [
-  { icon: "📄", title: "Upload your documents", text: "PDFs, Word files, spreadsheets, text files and images." },
+  { icon: "📄", title: "Upload your documents", text: "Upload a PDF (up to 10 MB) and let the app read it for you." },
   { icon: "📋", title: "Instant summaries", text: "Get the key points of a long document in seconds." },
   { icon: "💬", title: "Ask questions", text: "Chat with your document and get answers about its content." },
   { icon: "🔐", title: "Your own account", text: "Sign up and log in. Your chat history stays with your account." },

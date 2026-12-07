@@ -158,6 +158,7 @@ export default function Chat({ session }) {
         }
  
         .bubble p + p { margin-top: 6px; }
+
  
         .message.user .bubble {
           background: #0d2137;

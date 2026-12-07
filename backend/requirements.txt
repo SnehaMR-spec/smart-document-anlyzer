@@ -14,3 +14,5 @@ SQLAlchemy==2.0.51
 twilio==9.10.9
 email-validator==2.2.0
 python-multipart
+faiss-cpu==1.16.0
+fastembed==0.9.1
